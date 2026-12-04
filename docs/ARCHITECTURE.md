@@ -39,6 +39,10 @@ func(blk)
  ├─ (opt-in) svc annotation layer .............. passes/svc_resolver
  │      X16 syscall selectors, comment-only, never mutates the CFG
  │
+ ├─ read-only global fold (always-on) .......... passes/ro_global_fold
+ │      private, never-written __data dword pairs -> immediates
+ │      (also re-run from hxe_glbopt, which returns MERR_LOOP on change)
+ │
  ├─ opaque / MBA layer (always-on) ............. passes/opaque_mba
  │      self-proving: S-box chains, affine round-trips, opaque-square,
  │      MBA-sub, + the Hikari MBA ruleset (passes/mba_simplify).
@@ -141,6 +145,7 @@ dispatcher).
 
 | Pass | Role | Gate |
 |---|---|---|
+| `ro_global_fold` | IDB-proven immutable global loads become immediates ([T-Bank](tbank_ro_global_predicates.md)) | always-on, `UNSLOP_NO_ROGLOBAL` |
 | `opaque_mba` | self-proving makeOpaque/MBA folding + Hikari ruleset | always-on |
 | `mba_simplify` | MBA identities, affine reduction, opaque-pred elimination | called by opaque_mba + CFF post-process |
 | `svc_resolver` | X16 syscall selector resolution (microcode) | opt-in `UNSLOP_SVC` |

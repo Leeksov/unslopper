@@ -36,6 +36,7 @@
 #include "cfg_rewriter.h"
 #include "mba_simplify.h"
 #include "opaque_mba.h"
+#include "ro_global_fold.h"
 #include "fairplay_dispatch.h"
 #include "profile.h"
 #include "stack_jtbl.h"
@@ -104,7 +105,7 @@ struct UnslopperOptblock : public optblock_t
     StackJtblDiagnostics stack;
     ArxanDiagnostics arxan;
     std::string hash_reason="not_attempted";
-    int mba=0,hash=0,hash_candidates=0,edges=0,errors=0,svc_flags=0;
+    int mba=0,hash=0,hash_candidates=0,edges=0,errors=0,svc_flags=0,roglobal=0;
   };
   std::map<ea_t,Diagnostics> diagnostics;
   CffActivity<ea_t> cff_activity; // verified edits observed across repeated F5
@@ -118,6 +119,39 @@ struct UnslopperOptblock : public optblock_t
 
   int run_pipeline(mba_t *mba, bool *definitely_not_cff);
 
+  // Read-only global loads that only become constant-addressed during global
+  // optimization (e.g. an ADRP hoisted out of a loop: at LOCOPT the load is
+  // still `ldx [x8+#off]` with x8 defined in another block). Run from
+  // hxe_glbopt; returns MERR_LOOP after a verified change so Hex-Rays restarts
+  // optimization, 0 when nothing changed, MERR_BADBLK if verify fails.
+  std::map<ea_t,int> glbopt_restarts;
+  int late_ro_global_fold(mba_t *mba)
+  {
+    if ( !active || affine_context_trial_active() )
+      return 0;
+    int &restarts = glbopt_restarts[mba->entry_ea];
+    if ( restarts >= 3 )
+      return 0;                  // bounded: never loop the optimizer forever
+    int n = 0;
+    try { n = fold_ro_global_loads(mba); }
+    catch ( ... ) { n = 0; }
+    if ( n <= 0 )
+      return 0;
+    mba->mark_chains_dirty();
+    try { mba->verify(true); }
+    catch ( ... )
+    {
+      ++stat_errors;
+      ++diagnostics[mba->entry_ea].errors;
+      msg("[unslop] %a: verify FAILED after late read-only global fold\n", mba->entry_ea);
+      return MERR_BADBLK;
+    }
+    ++restarts;
+    diagnostics[mba->entry_ea].roglobal += n;
+    DLOG(L_INFO, "ro-global (glbopt): folded %d load(s), restarting optimization", n);
+    return MERR_LOOP;
+  }
+
   void begin_decompilation(ea_t ea)
   {
     for ( auto *cache : { &done, &skip, &not_cff } )
@@ -129,6 +163,7 @@ struct UnslopperOptblock : public optblock_t
       cache->erase(first, last);
     }
     svc_done.erase(ea);
+    glbopt_restarts.erase(ea);
     diagnostics[ea]=Diagnostics{};
   }
 
@@ -138,6 +173,7 @@ struct UnslopperOptblock : public optblock_t
     skip.clear();
     not_cff.clear();
     svc_done.clear();
+    glbopt_restarts.clear();
     diagnostics.clear();
     cff_activity.clear();
     stat_deflattened = 0;
@@ -458,6 +494,23 @@ int idaapi UnslopperOptblock::func(mblock_t *blk)
       DLOG(L_INFO, "svc layer: annotated %d syscall(s)", n);
   }
 
+  auto &report=diagnostics[ea];
+
+  // ---- Read-only global fold (T-Bank opaque-predicate globals) -----------
+  // Must run before the opaque layer and CFF recovery so both see the
+  // constants. Replaces only IDB-proven immutable mop_v reads with immediates
+  // (no CFG edits); Hex-Rays folds the arithmetic and the dead edges after we
+  // return. Opt out with UNSLOP_NO_ROGLOBAL=1. Covered by the verify below.
+  int ro_changes = 0;
+  try { ro_changes = fold_ro_global_loads(mba); }
+  catch ( ... ) { ro_changes = 0; }
+  if ( ro_changes > 0 )
+  {
+    mba->mark_chains_dirty();
+    report.roglobal += ro_changes;
+    DLOG(L_INFO, "ro-global layer: folded %d load(s)", ro_changes);
+  }
+
   // ---- makeOpaque / MBA simplification layer (decoupled from CFF) ---------
   // FairPlay (`makeOpaque`) and Arxan-style MBA obfuscators do not flatten the
   // CFG; they wrap expressions in opaque algebra (S-box chains, affine round-
@@ -468,7 +521,6 @@ int idaapi UnslopperOptblock::func(mblock_t *blk)
   // UNSLOP_NO_OPAQUE=1. The single strict verify below covers these edits.
   int opaque_changes = 0;
   int ixguard_mba_changes = simplify_ixguard_mba(mba);
-  auto &report=diagnostics[ea];
   report.mba+=ixguard_mba_changes;
   int hash_candidates=0;std::string hash_reason;
   int hash_changes=simplify_hash_predicates(mba,hash_snapshot,&hash_candidates,&hash_reason);
@@ -491,7 +543,7 @@ int idaapi UnslopperOptblock::func(mblock_t *blk)
     }
   }
 
-  opaque_changes += ixguard_mba_changes+hash_changes;
+  opaque_changes += ixguard_mba_changes+hash_changes+ro_changes;
 
   int changes = 0;
   bool not_cff_result = false;
@@ -558,8 +610,12 @@ int idaapi UnslopperOptblock::func(mblock_t *blk)
   else
   {
     // Opaque-only cleanup: no dispatcher, but makeOpaque/MBA expressions folded.
-    msg("[unslop] %s: %d opaque expression(s) simplified\n",
-        fname.c_str(), opaque_changes);
+    if ( ro_changes > 0 )
+      msg("[unslop] %s: %d opaque expression(s) simplified (%d read-only global load(s))\n",
+          fname.c_str(), opaque_changes, ro_changes);
+    else
+      msg("[unslop] %s: %d opaque expression(s) simplified\n",
+          fname.c_str(), opaque_changes);
   }
   DLOG(L_INFO, "func done: %d edge(s), %d opaque", changes, opaque_changes);
 
@@ -607,6 +663,13 @@ struct plugin_ctx_t : public plugmod_t
           }
         }
       }
+    }
+    if ( event == hxe_glbopt )
+    {
+      mba_t *mba = va_arg(va, mba_t *);
+      auto *ctx = static_cast<plugin_ctx_t *>(ud);
+      if ( mba != nullptr )
+        return ctx->optimizer.late_ro_global_fold(mba);
     }
     if ( event == hxe_microcode )
     {
@@ -699,10 +762,10 @@ bool idaapi plugin_ctx_t::run(size_t arg)
       for(const auto &row:optimizer.diagnostics) {
         const auto &d=row.second;
         int observed_edges=optimizer.cff_activity.observed_edges(row.first);
-        msg("[unslop-report] {\"ea\":\"0x%llx\",\"stack\":\"%s\",\"cases\":%d,\"contexts\":%d,\"mba\":%d,\"hash\":%d,\"hash_candidates\":%d,\"hash_reason\":\"%s\",\"edges\":%d,\"errors\":%d,\"svc_flags\":%d,\"observed_edges\":%d,\"observed_changed\":%d}\n",
+        msg("[unslop-report] {\"ea\":\"0x%llx\",\"stack\":\"%s\",\"cases\":%d,\"contexts\":%d,\"mba\":%d,\"hash\":%d,\"hash_candidates\":%d,\"hash_reason\":\"%s\",\"edges\":%d,\"errors\":%d,\"svc_flags\":%d,\"roglobal\":%d,\"observed_edges\":%d,\"observed_changed\":%d}\n",
             (unsigned long long)row.first,d.stack.reason.c_str(),d.stack.cases,d.stack.contexts,
             d.mba,d.hash,d.hash_candidates,d.hash_reason.c_str(),d.edges,d.errors,d.svc_flags,
-            observed_edges,observed_edges>0?1:0);
+            d.roglobal,observed_edges,observed_edges>0?1:0);
         msg("[unslop-arxan] {\"ea\":\"0x%llx\",\"verified\":%d,\"reachable_added\":%d,\"matched\":%d,\"changed\":%d,\"ownership_rejected\":%d,\"entry_rejected\":%d,\"missing_block\":%d}\n",
             (unsigned long long)row.first,d.arxan.verified,d.arxan.reachable_added,d.arxan.matched,d.arxan.changed,
             d.arxan.ownership_rejected,d.arxan.entry_rejected,d.arxan.missing_block);

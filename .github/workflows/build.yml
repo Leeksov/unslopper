@@ -48,6 +48,10 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror tests/test_cff_activity.cpp -o "$RUNNER_TEMP/test_cff_activity"
           "$RUNNER_TEMP/test_cff_activity"
+      - name: Test read-only global fold rules
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror tests/test_ro_global_rules.cpp -o "$RUNNER_TEMP/test_ro_global_rules"
+          "$RUNNER_TEMP/test_ro_global_rules"
 
   build:
     name: ${{ matrix.platform }}-${{ matrix.arch }}
