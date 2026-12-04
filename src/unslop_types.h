@@ -21,6 +21,7 @@ enum class ProfileKind
   GENSHIN,    // verified native table-branch recovery before Hex-Rays F5
   FAIRPLAY,   // Apple makeOpaque: S-box/MBA/affine/opaque + VM dispatch LUT
   ARXAN,      // branding-stripped MBA branch obfuscator (integrity-centric)
+  TBANK_SWIFT, // CodeLock/T-Bank Swift: signed-BST stack CFF, alias state stores
 };
 
 // One edge of the recovered state machine: block writing `to_state` before

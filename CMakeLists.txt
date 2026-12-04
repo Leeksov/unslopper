@@ -58,12 +58,14 @@ ida_add_plugin(unslopper
         src/passes/verified_jump.cpp
         src/passes/svc_resolver.cpp
         src/passes/fairplay_dispatch.cpp
+        src/passes/frame_alias.cpp
         # protector profiles
         src/profiles/ollvm.cpp
         src/profiles/promon.cpp
         src/profiles/dexprotector.cpp
         src/profiles/mvg.cpp
         src/profiles/genshin.cpp
+        src/profiles/tbank_swift.cpp
 )
 
 # Keep the installable artifact with this build rather than inside the SDK.
@@ -86,4 +88,6 @@ if(BUILD_TESTING)
     add_test(NAME bst_safety COMMAND test_bst_safety)
     add_executable(test_identity_case_key tests/test_identity_case_key.cpp)
     add_test(NAME identity_case_key COMMAND test_identity_case_key)
+    add_executable(test_tbank_logic tests/test_tbank_logic.cpp)
+    add_test(NAME tbank_logic COMMAND test_tbank_logic)
 endif()

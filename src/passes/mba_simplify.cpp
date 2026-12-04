@@ -2,6 +2,7 @@
 #include "microcode_utils.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace unslop {
 
@@ -294,6 +295,20 @@ static bool split_with_not(const minsn_t *bin, mop_t *plain, mop_t *notinner)
   return true;
 }
 
+// Flatten a tree of same-width m_add nodes into at most `cap` addends.
+static bool collect_addends(const mop_t *m, int width, std::vector<const mop_t *> *out,
+                            size_t cap)
+{
+  const minsn_t *a = as_insn(m, m_add);
+  if ( a != nullptr && m->size == width )
+    return collect_addends(&a->l, width, out, cap)
+        && collect_addends(&a->r, width, out, cap);
+  if ( out->size() >= cap )
+    return false;
+  out->push_back(m);
+  return true;
+}
+
 // Apply the classic MBA identities to a single node. Returns 1 if it changed.
 static int try_mba_identity(minsn_t *ins)
 {
@@ -301,6 +316,43 @@ static int try_mba_identity(minsn_t *ins)
   {
     case m_add:
     {
+      // (~x | y) + x + 1  =>  x & y   (any association of the three addends;
+      // ~x | y == -(x & ~y) - 1 and x - (x & ~y) == x & y)
+      {
+        std::vector<const mop_t *> t;
+        int w = ins->l.size;
+        if ( w == ins->r.size
+          && collect_addends(&ins->l, w, &t, 3) && collect_addends(&ins->r, w, &t, 3)
+          && t.size() == 3 )
+        {
+          for ( int one = 0; one < 3; ++one )
+          {
+            if ( !is_const_val(t[one], 1) || t[one]->size != w )
+              continue;
+            for ( int o = 0; o < 3; ++o )
+            {
+              if ( o == one ) continue;
+              int x = 3 - one - o;
+              const minsn_t *orI = as_insn(t[o], m_or);
+              if ( orI == nullptr || t[o]->size != w || t[x]->size != w )
+                continue;
+              const mop_t *nx = bnot_operand(&orI->l);
+              const mop_t *y = &orI->r;
+              if ( nx == nullptr || !(*nx == *t[x]) )
+              {
+                nx = bnot_operand(&orI->r);
+                y = &orI->l;
+              }
+              if ( nx != nullptr && *nx == *t[x] && y->size == w )
+              {
+                rewrite_binop(ins, m_and, *t[x], *y);
+                return 1;
+              }
+            }
+          }
+        }
+      }
+
       // (x|y) + (x&y)  =>  x + y
       const minsn_t *orI  = as_insn(&ins->l, m_or);
       const minsn_t *andI = as_insn(&ins->r, m_and);
@@ -425,6 +477,28 @@ static int try_mba_identity(minsn_t *ins)
 
     case m_sub:
     {
+      // a - (c * z)  =>  a + ((-c) * z)   for a negative constant c, so that
+      // 2*-scaled MBA terms meet the additive identities above.
+      {
+        const minsn_t *mul = as_insn(&ins->r, m_mul);
+        if ( mul != nullptr && ins->r.size == ins->l.size )
+        {
+          bool cl = is_num(&mul->l);
+          const mop_t *c = cl ? &mul->l : (is_num(&mul->r) ? &mul->r : nullptr);
+          if ( c != nullptr )
+          {
+            int64_t k = sign_ext(num_val(c), c->size);
+            if ( k < 0 && k != INT64_MIN && c->size == ins->r.size )
+            {
+              mop_t nm = ins->r;
+              mop_t &nc = cl ? nm.d->l : nm.d->r;
+              nc.make_number(uint64_t(-k) & size_mask(c->size), c->size);
+              rewrite_binop(ins, m_add, ins->l, nm);
+              return 1;
+            }
+          }
+        }
+      }
       // (x|y) - (x&y)  =>  x ^ y   (sub is not commutative: l=or, r=and)
       const minsn_t *orI  = as_insn(&ins->l, m_or);
       const minsn_t *andI = as_insn(&ins->r, m_and);
@@ -1084,10 +1158,19 @@ static int simplify_insn_rec(minsn_t *ins)
     cnt += simplify_insn_rec(ins->d.d);
 
   // Prefer a structural MBA identity; if none fired, try constant folding.
-  if ( try_mba_identity(ins) != 0 )
-    ++cnt;
-  else if ( try_affine_simplify(ins) )
-    ++cnt;
+  // A rewrite can expose another identity at the same node (e.g. the
+  // a - (-2*z) normalization feeding (x^y)+2*(x&y)); retry a few times.
+  for ( int round = 0; round < 4; ++round )
+  {
+    if ( try_mba_identity(ins) != 0 )
+      ++cnt;
+    else
+    {
+      if ( try_affine_simplify(ins) )
+        ++cnt;
+      break;
+    }
+  }
 
   return cnt;
 }
