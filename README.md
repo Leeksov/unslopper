@@ -25,6 +25,7 @@ function regardless of flattening.
 | **Guardsquare (MVG / iXGuard / BitGuard)** | jump-table CFF + X16 syscalls + BLR dispatch | `profiles/mvg` + appliers | ✅ verified |
 | **Apple FairPlay (`makeOpaque`)** | S-box chains, affine/MBA, opaque preds, VM LUT | `passes/opaque_mba` + `passes/fairplay_dispatch` | ✅ verified |
 | **Arxan-class** | MBA computed branches and hidden reachability | `passes/arxan_branches` + `passes/opaque_mba` | [C++ F5 recovery tested on three TMX libraries](docs/arxan_branch_analysis.md)¹ |
+| **T-Bank / CodeLock (iOS Swift)** | signed-BST stack CFF, `*alias = state` stores, CSEL tails, read-only-global opaque predicates, stack-buffer MBA | `profiles/tbank_swift` + `passes/frame_alias` | [verified on CodeLock and its Notifications extension](docs/tbank_swift_cff.md) |
 | **Genshin Impact 7.1** | relocated pointer-table branches, including Boolean strided tables | native `profiles/genshin` + offline proof manifest | [four independent headless IDA tests](docs/genshin_unflatten.md) |
 
 ¹ The native pass resolves exact, locally proven ARM64 branch patterns. It does
@@ -159,6 +160,7 @@ was measured on one exact `libloader` image; see [coverage and limits](docs/appd
 |---|---|
 | `UNSLOP_NO_ARXAN=1` | disable native Arxan reachability/branch recovery |
 | `UNSLOP_NO_OPAQUE=1` | disable the opaque/MBA layer (CFF recovery only) |
+| `UNSLOP_NO_TBANK=1` | disable the [T-Bank/CodeLock signed-BST CFF profile](docs/tbank_swift_cff.md) (including its frame-alias promotion) |
 | `UNSLOP_MAX_BLOCKS=N` | skip functions with more than N microcode blocks (default 4000) |
 | `UNSLOP_SVC=1` | enable the (opt-in, unreliable) microcode syscall fold |
 | `UNSLOP_FP_LUT_START/END=0x…` | override the FairPlay VM LUT bounds for other builds |
@@ -207,6 +209,7 @@ unslopper/
 │   ├── passes/               # microcode transformation passes
 │   │   ├── opaque_mba.*      #   self-proving makeOpaque/MBA layer (always-on)
 │   │   ├── mba_simplify.*    #   Hikari MBA identity ruleset
+│   │   ├── frame_alias.*     #   proven stack-pointer alias promotion
 │   │   ├── svc_resolver.*    #   X16 syscall resolution
 │   │   ├── fairplay_dispatch.*  # FairPlay VM LUT resolver (action 10)
 │   │   ├── anti_decompiler.* #   indirect-jump / anti-decompiler passes
@@ -214,6 +217,7 @@ unslopper/
 │   │   └── virtual_call.*    #   synthetic-vtable devirtualization
 │   └── profiles/             # per-protector detect + configure
 │       ├── ollvm.cpp  promon.cpp  dexprotector.cpp  mvg.cpp
+│       └── tbank_swift.cpp   #   signed-BST stack CFF (CodeLock), self-contained
 ├── tools/                    # offline, headless-verified appliers
 ├── tests/                    # headless harnesses + characterization scripts
 ├── docs/                     # architecture, specs, reference material
