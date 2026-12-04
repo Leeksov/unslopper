@@ -517,6 +517,24 @@ struct Planner
       it = dead ? facts.erase(it) : std::next(it);
     }
   }
+  // Env variant: losing a fact that holds the tracked state address to a
+  // clobber (or to a partial overwrite) would let an untracked copy of the
+  // address survive, so it counts as an escape. A full redefinition of the
+  // variable by this instruction is an ordinary overwrite.
+  void kill_env(mblock_t *b, const minsn_t *i, Env &env, const std::optional<Var> &def)
+  {
+    Env before;
+    for (auto &kv : env)
+      if (kv.second.addr) before.insert(kv);
+    apply_kill(b, i, env);
+    for (auto &kv : before)
+    {
+      if (env.count(kv.first)) continue;
+      bool overwritten = def && def->kind == kv.first.kind && def->off <= kv.first.off
+                      && kv.first.off + kv.first.size <= def->off + def->size;
+      if (!overwritten) { escaped = true; escaped_at = i->ea; }
+    }
+  }
   static const Var &key_of(const Var &v) { return v; }
   static const Var &key_of(const std::pair<const Var, Fact> &p) { return p.first; }
 
@@ -578,7 +596,7 @@ struct Planner
           // Precise write of the state slot through its tracked address.
           Var sv{2, i->l.size, int64_t(p->v)};
           auto val = value(i->l, env, 32);
-          apply_kill(b, i, env);
+          kill_env(b, i, env, std::nullopt);
           for (auto it = env.begin(); it != env.end();)
             it = overlaps(sv, it->first) ? env.erase(it) : std::next(it);
           if (val && !val->addr) env[sv] = *val;
@@ -588,11 +606,20 @@ struct Planner
       auto d = defined(*i);
       std::optional<Fact> result;
       if (d && !call_in(*i)) result = evaluate(*i, env, 32, d->size);
-      apply_kill(b, i, env);
+      kill_env(b, i, env, d);
       if (d)
       {
         for (auto it = env.begin(); it != env.end();)
-          it = overlaps(*d, it->first) ? env.erase(it) : std::next(it);
+        {
+          if (!overlaps(*d, it->first)) { ++it; continue; }
+          if (it->second.addr
+            && !(d->off <= it->first.off && it->first.off + it->first.size <= d->off + d->size))
+          {
+            escaped = true; // a partially overwritten state pointer
+            escaped_at = i->ea;
+          }
+          it = env.erase(it);
+        }
         if (result) env[*d] = *result;
         if (result && result->q && d->kind == 2) opaque_slots.insert({d->off, d->size});
       }

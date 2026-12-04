@@ -125,7 +125,8 @@ struct Analysis
       if (m->a != nullptr && m->a->t == mop_S && m->a->s != nullptr)
       {
         int64_t off = m->a->s->off;
-        addr_taken.push_back(off);
+        // Comparisons and `&S - n` allocations expose no memory of S.
+        if (role != R_CMP) addr_taken.push_back(off);
         boundaries.insert(off);
         // Direct addressing (`stx x, sel, &S`) and address comparisons do not
         // let the address flow anywhere. Alias sources are decided later.
@@ -134,11 +135,11 @@ struct Analysis
           escapes.push_back(off);
       }
       else if (m->a != nullptr && m->a->t == mop_r)
-        unsupported = true; // address of a register: give up
+        mark_unsupported("register_address", top); // address of a register
       break;
     case mop_r:
       if (sp != mr_none && m->r <= sp && sp < m->r + m->size && role != R_DEF)
-        unsupported = true; // raw stack pointer arithmetic
+        mark_unsupported("stack_pointer", top); // raw stack pointer arithmetic
       [[fallthrough]];
     case mop_S:
     {
@@ -196,11 +197,32 @@ struct Analysis
       }
       break;
     case mop_sc:
-      unsupported = true;
+    {
+      // Register-only scattered values (e.g. a 16-byte struct return in
+      // registers) cannot touch the frame; stack pieces are not modelled.
+      struct StackPiece : public scif_visitor_t
+      {
+        bool stack = false;
+        int idaapi visit_scif_mop(const mop_t &r, int) override
+        {
+          if (r.t != mop_r) stack = true;
+          return 0;
+        }
+      } pieces;
+      m->for_all_scattered_submops(pieces);
+      if (pieces.stack) mark_unsupported("scattered", top);
       break;
+    }
     default:
       break;
     }
+  }
+
+  void mark_unsupported(const char *why, const minsn_t *top)
+  {
+    if (!unsupported)
+      DLOG(L_DEBUG, "frame-alias: unsupported operand (%s) at %a", why, top->ea);
+    unsupported = true;
   }
 
   // `holder` is the operand containing `ins` (nullptr for a top-level insn).
@@ -231,6 +253,10 @@ struct Analysis
         VarKey dk;
         if (var_of(ins->d, &dk) && cands.count(dk)) lr = R_ALIAS_SRC;
       }
+      // `&S - n`: a dynamic stack allocation below S (Swift alloca). The
+      // result addresses memory below the frame object, not S itself.
+      if (op == m_sub && ins->l.t == mop_a && ins->l.a != nullptr && ins->l.a->t == mop_S)
+        lr = R_CMP;
       scan_mop(&ins->l, lr, 0, b, idx, top, ins);
       scan_mop(&ins->r, cmp ? R_CMP : R_VALUE, 0, b, idx, top, ins);
       if (ins->d.t != mop_b && ins->d.t != mop_z)
