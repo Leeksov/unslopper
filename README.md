@@ -25,6 +25,7 @@ function regardless of flattening.
 | **Guardsquare (MVG / iXGuard / BitGuard)** | jump-table CFF + X16 syscalls + BLR dispatch | `profiles/mvg` + appliers | ✅ verified |
 | **Apple FairPlay (`makeOpaque`)** | S-box chains, affine/MBA, opaque preds, VM LUT | `passes/opaque_mba` + `passes/fairplay_dispatch` | ✅ verified |
 | **Arxan-class** | MBA computed branches and hidden reachability | `passes/arxan_branches` + `passes/opaque_mba` | [C++ F5 recovery tested on three TMX libraries](docs/arxan_branch_analysis.md)¹ |
+| **T-Bank iOS (CodeLock / Notifications.appex)** | opaque predicates and CFF selectors over private `__data` dword pairs | always-on `passes/ro_global_fold` | [all 198 Notifications functions plus 700 CodeLock functions tested in headless IDA](docs/tbank_ro_global_predicates.md); CFF dispatcher removal is out of scope for this pass |
 | **Genshin Impact 7.1** | relocated pointer-table branches, including Boolean strided tables | native `profiles/genshin` + offline proof manifest | [four independent headless IDA tests](docs/genshin_unflatten.md) |
 
 ¹ The native pass resolves exact, locally proven ARM64 branch patterns. It does
@@ -159,6 +160,7 @@ was measured on one exact `libloader` image; see [coverage and limits](docs/appd
 |---|---|
 | `UNSLOP_NO_ARXAN=1` | disable native Arxan reachability/branch recovery |
 | `UNSLOP_NO_OPAQUE=1` | disable the opaque/MBA layer (CFF recovery only) |
+| `UNSLOP_NO_ROGLOBAL=1` | disable the [read-only global fold](docs/tbank_ro_global_predicates.md) (T-Bank opaque-predicate dword pairs) |
 | `UNSLOP_MAX_BLOCKS=N` | skip functions with more than N microcode blocks (default 4000) |
 | `UNSLOP_SVC=1` | enable the (opt-in, unreliable) microcode syscall fold |
 | `UNSLOP_FP_LUT_START/END=0x…` | override the FairPlay VM LUT bounds for other builds |
@@ -207,6 +209,7 @@ unslopper/
 │   │   └── microcode_utils.* #   shared mop/minsn helpers
 │   ├── passes/               # microcode transformation passes
 │   │   ├── opaque_mba.*      #   self-proving makeOpaque/MBA layer (always-on)
+│   │   ├── ro_global_fold.*  #   IDB-proven immutable global loads -> constants (always-on)
 │   │   ├── mba_simplify.*    #   Hikari MBA identity ruleset
 │   │   ├── svc_resolver.*    #   X16 syscall resolution
 │   │   ├── fairplay_dispatch.*  # FairPlay VM LUT resolver (action 10)

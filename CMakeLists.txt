@@ -50,6 +50,7 @@ ida_add_plugin(unslopper
         src/passes/hash_predicates.cpp
         src/passes/svc_flags.cpp
         src/passes/opaque_mba.cpp
+        src/passes/ro_global_fold.cpp
         src/passes/anti_decompiler.cpp
         src/passes/semantic_diffusion.cpp
         src/passes/virtual_call.cpp
@@ -86,4 +87,6 @@ if(BUILD_TESTING)
     add_test(NAME bst_safety COMMAND test_bst_safety)
     add_executable(test_identity_case_key tests/test_identity_case_key.cpp)
     add_test(NAME identity_case_key COMMAND test_identity_case_key)
+    add_executable(test_ro_global_rules tests/test_ro_global_rules.cpp)
+    add_test(NAME ro_global_rules COMMAND test_ro_global_rules)
 endif()
