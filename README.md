@@ -184,6 +184,7 @@ headless-verified scripts in [`tools/`](tools/):
 - `apply_svc_map.py` — annotate MVG/BitGuard X16 syscalls (1028 sites)
 - `apply_dispatch_map.py` — annotate MVG RASP BLR dispatch (596 sites)
 - `apply_appdome_trampolines.py` — name AppDome import trampolines (65,535 stubs)
+- `apply_swift_char_strings.py` — recover strings hidden as static Swift `[Character]` arrays, offline (pure-Python Mach-O scan) or in IDA (labels, comments, getter names); see [docs](docs/swift_char_strings.md)
 - `deslop_vm_lift.py` — runtime-assisted OLLVM-22 VM devirtualizer
 
 ---
