@@ -517,10 +517,10 @@ struct Planner
       it = dead ? facts.erase(it) : std::next(it);
     }
   }
-  // Env variant: losing a fact that holds the tracked state address to a
-  // clobber (or to a partial overwrite) would let an untracked copy of the
-  // address survive, so it counts as an escape. A full redefinition of the
-  // variable by this instruction is an ordinary overwrite.
+  // Env variant: losing a stack-slot fact that holds the tracked state
+  // address to a clobber (or a partial overwrite) would let an untracked copy
+  // survive, so it counts as an escape. A full redefinition is an ordinary
+  // overwrite; registers that are spoiled or partially rewritten are dead.
   void kill_env(mblock_t *b, const minsn_t *i, Env &env, const std::optional<Var> &def)
   {
     Env before;
@@ -529,7 +529,10 @@ struct Planner
     apply_kill(b, i, env);
     for (auto &kv : before)
     {
-      if (env.count(kv.first)) continue;
+      // A spoiled or rewritten register no longer holds the address; only a
+      // stack slot that a call or an indirect store *may* have written can
+      // still hold it untracked.
+      if (env.count(kv.first) || kv.first.kind != 2) continue;
       bool overwritten = def && def->kind == kv.first.kind && def->off <= kv.first.off
                       && kv.first.off + kv.first.size <= def->off + def->size;
       if (!overwritten) { escaped = true; escaped_at = i->ea; }
@@ -612,7 +615,7 @@ struct Planner
         for (auto it = env.begin(); it != env.end();)
         {
           if (!overlaps(*d, it->first)) { ++it; continue; }
-          if (it->second.addr
+          if (it->second.addr && it->first.kind == 2
             && !(d->off <= it->first.off && it->first.off + it->first.size <= d->off + d->size))
           {
             escaped = true; // a partially overwritten state pointer
