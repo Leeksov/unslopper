@@ -40,6 +40,7 @@
 #include "fairplay_dispatch.h"
 #include "profile.h"
 #include "stack_jtbl.h"
+#include "tbank_swift.h"
 #include "ixguard_mba.h"
 #include "hash_predicates.h"
 #include "svc_flags.h"
@@ -77,6 +78,7 @@ std::vector<Profile*> all_profiles()
     // Detection-priority order: the more specific families first, the
     // generic OLLVM shape last so it does not shadow the others.
     profiles.push_back(make_genshin()); // native prepass; skipped below
+    profiles.push_back(make_tbank_swift()); // self-contained planner; skipped below
     profiles.push_back(make_mvg());
     profiles.push_back(make_promon());
     profiles.push_back(make_dexprotector());
@@ -103,6 +105,7 @@ struct UnslopperOptblock : public optblock_t
   bool hash_snapshot = false;
   struct Diagnostics {
     StackJtblDiagnostics stack;
+    TbankDiagnostics tbank;
     ArxanDiagnostics arxan;
     std::string hash_reason="not_attempted";
     int mba=0,hash=0,hash_candidates=0,edges=0,errors=0,svc_flags=0,roglobal=0;
@@ -127,7 +130,7 @@ struct UnslopperOptblock : public optblock_t
   std::map<ea_t,int> glbopt_restarts;
   int late_ro_global_fold(mba_t *mba)
   {
-    if ( !active || affine_context_trial_active() )
+    if ( !active || affine_context_trial_active() || tbank_trial_active() )
       return 0;
     int &restarts = glbopt_restarts[mba->entry_ea];
     if ( restarts >= 3 )
@@ -164,6 +167,7 @@ struct UnslopperOptblock : public optblock_t
     }
     svc_done.erase(ea);
     glbopt_restarts.erase(ea);
+    tbank_begin_decompilation(ea);
     diagnostics[ea]=Diagnostics{};
   }
 
@@ -208,6 +212,16 @@ int UnslopperOptblock::run_pipeline(mba_t *mba, bool *definitely_not_cff)
     diagnostics[mba->entry_ea].stack=stack_report;
   if ( stack_changes > 0 )
     return stack_changes;
+
+  // T-Bank/CodeLock signed-BST stack CFF (self-contained profile). A proven
+  // frame-alias promotion may be reported without a dispatcher rewrite; it
+  // is a pure access respelling and is covered by the single verify below.
+  TbankDiagnostics tbank_report;
+  int tbank_changes = unflatten_tbank_cff(mba, &tbank_report);
+  if ( mba->maturity == MMAT_GLBOPT1 && tbank_report.reason != "deferred_until_glbopt1" )
+    diagnostics[mba->entry_ea].tbank = tbank_report;
+  if ( tbank_changes > 0 )
+    return tbank_changes;
 
   // Too small to be a flattened function (lower guard).
   if ( mba->qty < 6 )
@@ -280,7 +294,8 @@ int UnslopperOptblock::run_pipeline(mba_t *mba, bool *definitely_not_cff)
   Profile *profile = nullptr;
   for ( Profile *p : all_profiles() )
   {
-    if ( p != nullptr && !p->native_only() && p->detect(mba, regmap) )
+    if ( p != nullptr && !p->native_only() && !p->self_contained()
+      && p->detect(mba, regmap) )
     {
       profile = p;
       break;
@@ -434,7 +449,7 @@ int idaapi UnslopperOptblock::func(mblock_t *blk)
 {
   if ( !active )
     return 0;
-  if ( affine_context_trial_active() )
+  if ( affine_context_trial_active() || tbank_trial_active() )
     return 0; // detached downstream optimizer preflight must not recurse
 
   mba_t *mba = blk->mba;
@@ -766,6 +781,9 @@ bool idaapi plugin_ctx_t::run(size_t arg)
             (unsigned long long)row.first,d.stack.reason.c_str(),d.stack.cases,d.stack.contexts,
             d.mba,d.hash,d.hash_candidates,d.hash_reason.c_str(),d.edges,d.errors,d.svc_flags,
             d.roglobal,observed_edges,observed_edges>0?1:0);
+        msg("[unslop-tbank] {\"ea\":\"0x%llx\",\"reason\":\"%s\",\"cases\":%d,\"dispatch_blocks\":%d,\"contexts\":%d,\"dispatches\":%d,\"folded\":%d,\"promoted\":%d}\n",
+            (unsigned long long)row.first,d.tbank.reason.c_str(),d.tbank.cases,d.tbank.dispatch_blocks,
+            d.tbank.contexts,d.tbank.dispatches,d.tbank.folded,d.tbank.promoted);
         msg("[unslop-arxan] {\"ea\":\"0x%llx\",\"verified\":%d,\"reachable_added\":%d,\"matched\":%d,\"changed\":%d,\"ownership_rejected\":%d,\"entry_rejected\":%d,\"missing_block\":%d}\n",
             (unsigned long long)row.first,d.arxan.verified,d.arxan.reachable_added,d.arxan.matched,d.arxan.changed,
             d.arxan.ownership_rejected,d.arxan.entry_rejected,d.arxan.missing_block);

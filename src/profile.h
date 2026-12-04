@@ -21,6 +21,10 @@ public:
   // registered for discovery but skipped by the generic microcode CFF engine.
   virtual bool native_only() const { return false; }
 
+  // Self-contained profiles run their own planner directly from the pipeline
+  // (see run_pipeline) and are skipped by the generic dispatcher rewriter.
+  virtual bool self_contained() const { return false; }
+
   // Human-readable name, e.g. "OLLVM".
   virtual const char *name() const = 0;
 
@@ -55,6 +59,7 @@ Profile *make_promon();
 Profile *make_dexprotector();
 Profile *make_mvg();
 Profile *make_genshin();
+Profile *make_tbank_swift();
 
 // Registry of every profile instance, in detection-priority order. Defined in
 // the registry / plugin TU. Callers do not own the returned pointers.

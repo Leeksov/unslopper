@@ -135,6 +135,11 @@ actions `30`/`31` run before F5 against an offline proof manifest, because
 IDA's incomplete switch metadata can discard target blocks before any
 `optblock_t` pass receives them. See [Genshin unflatten](genshin_unflatten.md).
 
+The `tbank_swift` entry is `self_contained()`: it is skipped by the generic
+dispatcher rewriter and runs its own context planner from `run_pipeline`
+(after `stack_jtbl`), together with the frame-alias promotion pass. See
+[T-Bank / CodeLock Swift CFF](tbank_swift_cff.md).
+
 The opaque/MBA layer is intentionally **not** a profile: it is family-agnostic
 and must run even when no profile matches (FairPlay/Arxan handlers have no
 dispatcher).
@@ -149,6 +154,7 @@ dispatcher).
 | `opaque_mba` | self-proving makeOpaque/MBA folding + Hikari ruleset | always-on |
 | `mba_simplify` | MBA identities, affine reduction, opaque-pred elimination | called by opaque_mba + CFF post-process |
 | `svc_resolver` | X16 syscall selector resolution (microcode) | opt-in `UNSLOP_SVC` |
+| `frame_alias` | proven `*(&slot) -> slot` promotion, dead scaffold stores | `tbank_swift` profile |
 | `fairplay_dispatch` | walk the FairPlay VM LUT → define/name 44,700 handlers | action (arg 10) |
 | `anti_decompiler` | indirect-jump / anti-decompiler shielding | CFF path |
 | `semantic_diffusion` | volatile-slot round-trip folding | CFF path |
